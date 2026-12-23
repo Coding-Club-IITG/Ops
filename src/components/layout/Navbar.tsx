@@ -62,8 +62,11 @@ export function Navbar({
 
         <div className={styles.spacer} />
         <div className={styles.context}>
-          <StatusBadge className={styles.environment} tone="success">
-            <span>production</span>
+          <StatusBadge
+            className={styles.environment}
+            tone={process.env.NODE_ENV === "production" ? "success" : "neutral"}
+          >
+            <span>{process.env.NODE_ENV}</span>
           </StatusBadge>
           <div className={styles.divider} />
           <div className={styles.operator}>

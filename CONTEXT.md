@@ -22,7 +22,7 @@ inspect sanitized error diagnostics, export log results, and monitor host and PM
   from incoming events, including estimated unique visitors and page views.
 - **Infrastructure:** Host CPU, memory, disk, network, PM2, and admin-only OS
   telemetry and login/session security auditing.
-- **Services:** URL-restorable golden-signal analytics for each registered
+- **Services:** URL-restorable golden-signal analytics for each monitored
   service, including HTTP traffic, 5xx errors, application errors, latency
   percentiles, and PM2 saturation.
 - **Correlation timelines:** Chronological retained events that share an exact
@@ -92,7 +92,9 @@ inspect sanitized error diagnostics, export log results, and monitor host and PM
   delivery metadata.
 - Host metrics contain host-level measurements and configured PM2 process data.
   Project metric names and scalar dimensions are discovered at runtime.
-  Ops exposes no process-control action.
+  The deployer supplies `OPS_MONITORING` to web and worker. It controls current
+  service views, PM2 collection and alert targets independently of the wire
+  registry. PM2 samples include an optional worker ID and availability flag.
 - Metrics may carry a reserved `visitorKey` dimension containing a project-scoped
   HMAC-SHA-256 browser digest. Storage moves it to a dedicated nullable
   `visitor_key` column and never exposes it as a dimension or in query results.
@@ -116,6 +118,7 @@ Eligibility requires an enabled, explicit Ops grant in MongoDB. Provision the
 initial administrator with `OPS_SEED_ADMIN_EMAIL=... pnpm seed`; the command is
 idempotent and also seeds the default team log views.
 Resolved operators receive either a `viewer` or `admin` Ops role.
+Security alerts, their counts and alert mute details are admin-only.
 
 ## Logging and Data Safety
 
@@ -140,8 +143,9 @@ Contract changes require coordinated producer/consumer review.
 The package is published only from tags matching
 `ops-contract-v<package-version>`.
 
-`logger` implements that wire contract. Its releases use independent
-`ops-logger-v<package-version>` tags.
+`logger` implements that wire contract. It delivers only when enabled in production.
+Local development uses readable console lines by default.
+Its releases use independent `ops-logger-v<package-version>` tags.
 
 ## Branches and Deployment
 

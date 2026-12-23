@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { randomUUID } from "node:crypto";
-import { LOG_EVENT_SERVICES } from "@contract/project-registry";
+import { monitoring } from "@/lib/server/monitoring";
 import { getPostgresPool } from "@/lib/server/postgres";
 import {
   ALERT_RULE_KEYS,
@@ -9,14 +9,28 @@ import {
   type AlertRuleKey,
 } from "@/lib/server/alerts/alert-types";
 
-const serviceRuleKeys = new Set<AlertRuleKey>([
+export const SERVICE_RULE_KEYS: AlertRuleKey[] = [
   "http_5xx_rate",
   "http_p95_latency",
   "application_errors",
   "service_silence",
+];
+export const PM2_RULE_KEYS: AlertRuleKey[] = [
   "pm2_process_down",
   "pm2_restart_loop",
-]);
+];
+
+export function monitoredRule(rule: Pick<AlertRule, "ruleKey" | "target">) {
+  const { ruleKey, target } = rule;
+  if (PM2_RULE_KEYS.includes(ruleKey))
+    return target === "*" || monitoring.processTargets.includes(target);
+  if (SERVICE_RULE_KEYS.includes(ruleKey))
+    return (
+      target === "*" ||
+      monitoring.services.some((service) => service === target)
+    );
+  return target === "host" && !ruleKey.startsWith("security_");
+}
 
 export const alertRuleInputSchema = z
   .object({
@@ -32,14 +46,7 @@ export const alertRuleInputSchema = z
   })
   .strict()
   .superRefine((input, context) => {
-    const serviceRule = serviceRuleKeys.has(input.ruleKey);
-    const validServiceTarget =
-      input.target === "*" ||
-      (LOG_EVENT_SERVICES as readonly string[]).includes(input.target);
-    if (
-      (serviceRule && !validServiceTarget) ||
-      (!serviceRule && input.target !== "host")
-    )
+    if (!monitoredRule(input))
       context.addIssue({
         code: "custom",
         path: ["target"],
@@ -99,7 +106,7 @@ export async function listAlertRules(): Promise<AlertRule[]> {
       updated_by AS "updatedBy", updated_at AS "updatedAt"
      FROM ops.alert_rules ORDER BY target, rule_key`,
   );
-  return result.rows.map(mapRule);
+  return result.rows.filter(monitoredRule).map(mapRule);
 }
 
 export async function saveAlertRule(
@@ -138,15 +145,13 @@ export async function deleteAlertRuleOverride(
   target: string,
 ): Promise<boolean> {
   if (target === "*" || target === "host") return false;
-  await resolveRuleAfterConfigurationChange(ruleKey, target);
-  return (
-    (
-      await getPostgresPool().query(
-        `DELETE FROM ops.alert_rules WHERE rule_key=$1 AND target=$2`,
-        [ruleKey, target],
-      )
-    ).rowCount === 1
+  const result = await getPostgresPool().query(
+    `DELETE FROM ops.alert_rules WHERE rule_key=$1 AND target=$2`,
+    [ruleKey, target],
   );
+  if (result.rowCount !== 1) return false;
+  await resolveRuleAfterConfigurationChange(ruleKey, target);
+  return true;
 }
 
 async function resolveRuleAfterConfigurationChange(
@@ -161,8 +166,9 @@ async function resolveRuleAfterConfigurationChange(
       id: string;
       status: "pending" | "firing";
     }>(
-      `SELECT id,status FROM ops.alert_instances WHERE rule_key=$1 AND ($2='*' OR target=$2)
-       AND status IN ('pending','firing') FOR UPDATE`,
+      `SELECT id,status FROM ops.alert_instances WHERE rule_key=$1 AND (target=$2 OR ($2='*' AND NOT EXISTS (
+         SELECT 1 FROM ops.alert_rules r WHERE r.rule_key=$1 AND r.target=ops.alert_instances.target
+       ))) AND status IN ('pending','firing') FOR UPDATE`,
       [ruleKey, target],
     );
     for (const row of result.rows) {

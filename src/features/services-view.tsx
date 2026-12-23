@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { LOG_EVENT_PROJECT_REGISTRY } from "@contract/project-registry";
+import { LOG_EVENT_SERVICE_DEFINITIONS } from "@contract/project-registry";
 import { StatusBadge } from "@/components/StatusBadge";
 import { usePolling } from "@/features/use-polling";
 import { RangeSelect } from "@/features/range-select";
@@ -19,6 +19,8 @@ import {
 import { apiFetch } from "@/lib/api";
 import {
   formatBytes,
+  formatCompactBytes,
+  formatPercent,
   formatIndianNumber,
   formatMilliseconds,
   formatShortIst,
@@ -42,7 +44,7 @@ function ServiceDirectory() {
     [],
   );
   const { data, loading, error } = usePolling(load);
-  const summaries = new Map(data?.data.map((item) => [item.service, item]));
+
   return (
     <main className={styles.page}>
       <div className={styles.headerRow}>
@@ -50,39 +52,40 @@ function ServiceDirectory() {
           <p className={styles.eyebrow}>Golden signals</p>
           <h1 className={styles.heading}>Services</h1>
           <p className={styles.subheading}>
-            Registered production services with event freshness and analytics.
+            Monitored services with event freshness and analytics.
           </p>
         </div>
       </div>
       {error && <p className={styles.error}>{error}</p>}
       <section className={styles.serviceDirectory} aria-busy={loading}>
-        {LOG_EVENT_PROJECT_REGISTRY.flatMap((project) =>
-          project.services.map((registered) => {
-            const summary = summaries.get(registered.id);
-            return (
-              <Link
-                className={styles.serviceCard}
-                href={`/services/${registered.id}?range=24h`}
-                key={registered.id}
-              >
-                <div>
-                  <span className={styles.muted}>{project.name}</span>
-                  <h2>{registered.name}</h2>
-                  <span className={styles.mono}>{registered.id}</span>
-                </div>
-                <StatusBadge
-                  tone={SERVICE_STATUS_TONES[summary?.status ?? "unknown"]}
-                >
-                  {summary?.status ?? "unknown"}
-                </StatusBadge>
-                <span className={styles.muted}>
-                  {summary?.lastSeenAt
-                    ? `Last event ${formatShortIst(summary.lastSeenAt)}`
-                    : "No retained events"}
-                </span>
-              </Link>
-            );
-          }),
+        {data?.data.map((summary) => {
+          const definition = LOG_EVENT_SERVICE_DEFINITIONS.find(
+            (item) => item.service === summary.service,
+          );
+          return (
+            <Link
+              className={styles.serviceCard}
+              href={`/services/${summary.service}?range=24h`}
+              key={summary.service}
+            >
+              <div>
+                <span className={styles.muted}>{definition?.projectName}</span>
+                <h2>{definition?.serviceName}</h2>
+                <span className={styles.mono}>{summary.service}</span>
+              </div>
+              <StatusBadge tone={SERVICE_STATUS_TONES[summary.status]}>
+                {summary.status}
+              </StatusBadge>
+              <span className={styles.muted}>
+                {summary.lastSeenAt
+                  ? `Last event ${formatShortIst(summary.lastSeenAt)}`
+                  : "No retained events"}
+              </span>
+            </Link>
+          );
+        })}
+        {data?.data.length === 0 && (
+          <p>No services are configured for monitoring.</p>
         )}
       </section>
     </main>
@@ -251,7 +254,7 @@ function ServiceDetail({ service }: { service: string }) {
             fullWidth
           />
           <TimeSeriesPanel
-            title="Saturation"
+            title="PM2 CPU · all workers"
             meta={
               <StatusBadge tone={telemetryStatusTone(data.pm2Telemetry)}>
                 {data.pm2Telemetry === "unavailable"
@@ -262,17 +265,25 @@ function ServiceDetail({ service }: { service: string }) {
             data={data.saturation.map((sample) => ({ ...sample }))}
             lines={[
               { key: "cpuPercent", name: "CPU", color: CHART_COLORS.blue },
+            ]}
+            formatValue={(value) => formatPercent(Number(value))}
+            formatYAxis={formatPercent}
+            empty="PM2 telemetry unavailable."
+            fullWidth
+          />
+          <TimeSeriesPanel
+            title="PM2 memory · all workers"
+            meta="Total resident memory"
+            data={data.saturation.map((sample) => ({ ...sample }))}
+            lines={[
               {
                 key: "memoryBytes",
                 name: "Memory",
                 color: CHART_COLORS.purple,
               },
             ]}
-            formatValue={(value, name) =>
-              name === "Memory"
-                ? formatBytes(Number(value))
-                : `${Number(value).toFixed(1)}%`
-            }
+            formatValue={(value) => formatBytes(Number(value))}
+            formatYAxis={formatCompactBytes}
             empty="PM2 telemetry unavailable."
             fullWidth
           />

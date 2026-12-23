@@ -60,6 +60,7 @@ describe("metric collection degradation", () => {
       errors: 1,
     });
     expect(snapshot.pm2).toEqual([]);
+    expect(snapshot.pm2Available).toBe(false);
     expect(snapshot.disk).toMatchObject({
       readWaitMilliseconds: 0,
       writeWaitMilliseconds: 0,

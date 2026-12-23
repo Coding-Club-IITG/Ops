@@ -15,6 +15,8 @@ import {
 } from "@coding-club-iitg/ops-contract";
 import { OPS_LOGGER_INTERNAL, type OpsLoggerInternal } from "./internal.js";
 
+export { LOG_EVENT_LEVELS };
+
 export type OpsLogAttributes = Partial<
   Record<LogEventAttributeKey, LogEventAttributeValue>
 >;
@@ -29,17 +31,20 @@ export type OpsLogDetails = {
 export type OpsLoggerConfig = {
   project: LogEventProject;
   service: LogEventService;
-  ingestionUrl: string;
   metricIngestionUrl?: string;
-  secret: string;
-  enabled: boolean;
+  consoleFormat?: "pretty" | "json";
+  captureErrors?: boolean;
+  httpExportLevels?: readonly LogEventLevel[];
   exportLevels?: readonly LogEventLevel[];
   timeoutMs?: number;
   maxInFlight?: number;
   console?: Pick<Console, "debug" | "info" | "warn" | "error">;
   /** Adapter hook. Prefer the Express/Next entrypoints over setting this directly. */
   getCorrelationId?: () => string | undefined;
-};
+} & (
+  | { enabled: boolean; ingestionUrl: string; secret: string }
+  | { enabled: false; ingestionUrl?: string; secret?: string }
+);
 
 export type DeliveryStatus = Readonly<{
   pending: number;
@@ -76,15 +81,28 @@ const DEFAULT_EXPORT_LEVELS = new Set<LogEventLevel>([
   "error",
   "fatal",
 ]);
-const ATTRIBUTE_KEYS = new Set<string>(LOG_EVENT_ATTRIBUTE_KEYS);
 const LEVELS = new Set<string>(LOG_EVENT_LEVELS);
-const SENSITIVE =
-  /(?:\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b|\b(?:\d{1,3}\.){3}\d{1,3}\b|\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b|\b(?:bearer|basic)\s+\S+|\b(?:authorization|cookie|password|passwd|secret|token|api[-_]?key|access[-_]?key|session[-_]?id)\b\s*[:=]\s*\S+)/gi;
+const IDENTITY =
+  /(?:\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b|\b(?:\d{1,3}\.){3}\d{1,3}\b)/gi;
 const ABSOLUTE_PATH =
   /(?:\b[A-Za-z]:\\[^\s:)]+|\/(?:home|Users|private|var|tmp|opt|srv|app)\/[^\s:)]+)/g;
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
-const DIAGNOSTIC_CREDENTIAL =
-  /(?:\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b|\b(?:bearer|basic)\s+\S+|\b(?:authorization|cookie|set-cookie|password|passwd|secret|token|api[-_]?key|access[-_]?key|session[-_]?id)\b\s*[:=]\s*[^\s,;]+)/gi;
+
+function redactCredentials(text: string): string {
+  return text
+    .replace(/\b(?:cookie|set-cookie)\b\s*[:=]\s*[^\r\n]+/gi, "[REDACTED]")
+    .replace(/\b(?:bearer|basic)\s+[^\s,;]+/gi, "[REDACTED]")
+    .replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^@\s/]+@/gi, "$1[REDACTED]@")
+    .replace(/([?&][\w.-]+=)[^&\s#]*/g, "$1[REDACTED]")
+    .replace(
+      /\b(?:authorization|password|passwd|secret|(?:access[-_]?|refresh[-_]?)?token|api[-_]?key|access[-_]?key|session[-_]?id)\b["']?\s*[:=]\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;]+)/gi,
+      "[REDACTED]",
+    )
+    .replace(
+      /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g,
+      "[REDACTED]",
+    );
+}
 
 function bounded(value: unknown, max: number, fallback: string): string {
   let text: string;
@@ -93,7 +111,9 @@ function bounded(value: unknown, max: number, fallback: string): string {
   } catch {
     text = fallback;
   }
-  text = text.replace(SENSITIVE, "[REDACTED]").replace(ABSOLUTE_PATH, "[PATH]");
+  text = redactCredentials(text)
+    .replace(IDENTITY, "[REDACTED]")
+    .replace(ABSOLUTE_PATH, "[PATH]");
   text = text.trim();
   return (text || fallback).slice(0, max);
 }
@@ -109,7 +129,7 @@ function boundedDiagnostic(
   } catch {
     text = fallback;
   }
-  text = text.replace(DIAGNOSTIC_CREDENTIAL, "[REDACTED]").trim();
+  text = redactCredentials(text).trim();
   return (text || fallback).slice(0, max);
 }
 
@@ -135,11 +155,7 @@ function serializeError(
   seen.add(value);
   const source = value as Record<string, unknown>;
   const diagnostic: Diagnostic = {
-    name: boundedDiagnostic(
-      source.name,
-      128,
-      value instanceof Error ? value.name : "Error",
-    ),
+    name: boundedDiagnostic(source.name ?? "Error", 128, "Error"),
   };
   if (source.code !== undefined)
     diagnostic.code = boundedDiagnostic(source.code, 128, "unknown");
@@ -160,22 +176,37 @@ function serializeError(
   return diagnostic;
 }
 
-function safeAttributes(
-  input: OpsLogAttributes | undefined,
+/** Pick only contract attributes from a producer's existing metadata. */
+export function attributesFromMetadata(
+  input: unknown,
 ): OpsLogAttributes | undefined {
   if (!input || typeof input !== "object") return undefined;
   const output: OpsLogAttributes = {};
-  for (const [key, value] of Object.entries(input)) {
-    if (!ATTRIBUTE_KEYS.has(key)) continue;
-    if (typeof value === "boolean") output[key as LogEventAttributeKey] = value;
+  const metadata = input as Record<string, unknown>;
+  for (const key of LOG_EVENT_ATTRIBUTE_KEYS) {
+    const value = metadata[key];
+    if (typeof value === "boolean") output[key] = value;
     else if (typeof value === "number" && Number.isFinite(value))
-      output[key as LogEventAttributeKey] = value;
+      output[key] = value;
     else if (typeof value === "string") {
       const clean = bounded(value, 256, "unknown");
-      output[key as LogEventAttributeKey] = clean;
+      output[key] = clean;
     }
   }
+  if (output.operation === undefined && typeof metadata.action === "string")
+    output.operation = bounded(metadata.action, 256, "unknown");
   return Object.keys(output).length ? output : undefined;
+}
+
+function validateUrl(value: string, name: string) {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new TypeError(name + " must be an absolute HTTP(S) URL");
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:")
+    throw new TypeError(name + " must be an HTTP(S) URL");
 }
 
 function validateConfig(config: OpsLoggerConfig): void {
@@ -185,20 +216,25 @@ function validateConfig(config: OpsLoggerConfig): void {
     throw new TypeError("enabled must be explicit");
   if (!config.project || !config.service)
     throw new TypeError("project and service are required");
-  if (!config.secret) throw new TypeError("secret is required");
-  let url: URL;
-  try {
-    url = new URL(config.ingestionUrl);
-  } catch {
-    throw new TypeError("ingestionUrl must be an absolute HTTP(S) URL");
-  }
-  if (url.protocol !== "http:" && url.protocol !== "https:")
-    throw new TypeError("ingestionUrl must be an HTTP(S) URL");
-  if (config.metricIngestionUrl) {
-    const metricUrl = new URL(config.metricIngestionUrl);
-    if (metricUrl.protocol !== "http:" && metricUrl.protocol !== "https:")
-      throw new TypeError("metricIngestionUrl must be an HTTP(S) URL");
-  }
+  if (config.enabled && !config.secret)
+    throw new TypeError("secret is required");
+  if (config.enabled && !config.ingestionUrl)
+    throw new TypeError("ingestionUrl is required");
+  if (config.ingestionUrl) validateUrl(config.ingestionUrl, "ingestionUrl");
+  if (config.metricIngestionUrl)
+    validateUrl(config.metricIngestionUrl, "metricIngestionUrl");
+  if (
+    config.consoleFormat !== undefined &&
+    !["pretty", "json"].includes(config.consoleFormat)
+  )
+    throw new TypeError("Invalid consoleFormat");
+  if (
+    config.captureErrors !== undefined &&
+    typeof config.captureErrors !== "boolean"
+  )
+    throw new TypeError("captureErrors must be boolean");
+  if (config.httpExportLevels?.some((level) => !LEVELS.has(level)))
+    throw new TypeError("httpExportLevels contains an invalid level");
   if (config.exportLevels?.some((level) => !LEVELS.has(level)))
     throw new TypeError("exportLevels contains an invalid level");
   if (
@@ -225,24 +261,61 @@ function validateConfig(config: OpsLoggerConfig): void {
   });
 }
 
+function prettyLine(event: LogEventV1, diagnostic?: Diagnostic): string {
+  const http = event.http;
+  const parts = [
+    event.timestamp.slice(11, 23) + "Z",
+    event.level.toUpperCase(),
+    "[" + event.service + "]",
+    http
+      ? [
+          http.method,
+          http.route,
+          http.statusCode,
+          http.durationMs.toFixed(1) + "ms",
+        ].join(" ")
+      : event.message,
+    ...Object.entries(event.attributes ?? {}).map(
+      ([key, value]) => key + "=" + JSON.stringify(value),
+    ),
+  ];
+  if (event.correlationId) parts.push("correlationId=" + event.correlationId);
+  if (diagnostic) {
+    parts.push(
+      [diagnostic.name, diagnostic.code, diagnostic.message]
+        .filter(Boolean)
+        .join(" · "),
+    );
+  }
+  return parts.join(" ").replace(/\p{Cc}/gu, " ");
+}
+
 export function createOpsLogger(config: OpsLoggerConfig): OpsLogger {
   validateConfig(config);
   const output = config.console ?? console;
+  const environment = process.env.NODE_ENV || "development";
+  const production = environment === "production";
+  const pretty =
+    (config.consoleFormat ?? (production ? "json" : "pretty")) === "pretty";
   const exported = config.exportLevels
     ? new Set(config.exportLevels)
     : DEFAULT_EXPORT_LEVELS;
+  const httpExported = config.httpExportLevels
+    ? new Set(config.httpExportLevels)
+    : exported;
   const timeoutMs = config.timeoutMs ?? 2_000;
   const maxInFlight = config.maxInFlight ?? 8;
   const pending = new Set<Promise<void>>();
   let dropped = 0;
   const metricIngestionUrl =
-    config.metricIngestionUrl ?? siblingMetricUrl(config.ingestionUrl);
+    config.metricIngestionUrl ??
+    (config.ingestionUrl ? siblingMetricUrl(config.ingestionUrl) : undefined);
 
   const status = (): DeliveryStatus =>
     Object.freeze({ pending: pending.size, dropped });
 
-  function queueDelivery(url: string, body: unknown): void {
-    if (!config.enabled) return;
+  function queueDelivery(url: string | undefined, body: unknown): void {
+    if (!production || !config.enabled || !url) return;
     if (pending.size >= maxInFlight) {
       dropped += 1;
       return;
@@ -273,8 +346,23 @@ export function createOpsLogger(config: OpsLoggerConfig): OpsLogger {
     pending.add(task);
   }
 
-  function deliver(event: LogEventV1, diagnostic?: Diagnostic): void {
-    if (!exported.has(event.level)) return;
+  function emit(event: LogEventV1, diagnostic?: Diagnostic): void {
+    try {
+      const method = event.level === "fatal" ? "error" : event.level;
+      output[method](
+        pretty
+          ? prettyLine(event, diagnostic)
+          : JSON.stringify({
+              ...event,
+              environment,
+              ...(diagnostic ? { diagnostic } : {}),
+            }),
+      );
+    } catch {
+      // A failing local sink must not interrupt delivery
+    }
+    const levels = event.kind === "http" ? httpExported : exported;
+    if (!levels.has(event.level)) return;
     queueDelivery(config.ingestionUrl, {
       ...event,
       ...(diagnostic ? { error: diagnostic } : {}),
@@ -289,11 +377,13 @@ export function createOpsLogger(config: OpsLoggerConfig): OpsLogger {
     try {
       const safeMessage = bounded(message, 2_048, "Log event");
       const diagnostic =
-        details.error === undefined ? undefined : serializeError(details.error);
+        config.captureErrors === false || details.error === undefined
+          ? undefined
+          : serializeError(details.error);
       const correlationId =
         safeIdentifier(details.correlationId) ??
         safeIdentifier(config.getCorrelationId?.());
-      const attributes = safeAttributes(details.attributes);
+      const attributes = attributesFromMetadata(details.attributes);
       const errorName = diagnostic
         ? safeIdentifier(diagnostic.name)
         : undefined;
@@ -321,21 +411,7 @@ export function createOpsLogger(config: OpsLoggerConfig): OpsLogger {
           : {}),
         ...(attributes ? { attributes } : {}),
       });
-      const local = { ...event, ...(diagnostic ? { diagnostic } : {}) };
-      const method =
-        level === "debug"
-          ? "debug"
-          : level === "info"
-            ? "info"
-            : level === "warn"
-              ? "warn"
-              : "error";
-      try {
-        output[method](JSON.stringify(local));
-      } catch {
-        /* local sink failures never reach the app */
-      }
-      deliver(event, diagnostic);
+      emit(event, diagnostic);
     } catch {
       // Logging is deliberately best effort. Invalid runtime details are dropped.
       dropped += 1;
@@ -391,18 +467,7 @@ export function createOpsLogger(config: OpsLoggerConfig): OpsLogger {
               durationMs: input.durationMs,
             },
           });
-          const method =
-            input.level === "warn"
-              ? "warn"
-              : input.level === "error" || input.level === "fatal"
-                ? "error"
-                : "info";
-          try {
-            output[method](JSON.stringify(event));
-          } catch {
-            /* best effort */
-          }
-          deliver(event);
+          emit(event);
         } catch {
           dropped += 1;
         }
@@ -414,6 +479,7 @@ export function createOpsLogger(config: OpsLoggerConfig): OpsLogger {
 
 function siblingMetricUrl(logUrl: string): string {
   const url = new URL(logUrl);
+  url.pathname = url.pathname.replace(/\/+$/, "");
   url.pathname = url.pathname.endsWith("/logs")
     ? `${url.pathname.slice(0, -4)}metrics`
     : `${url.pathname.replace(/\/$/, "")}/metrics`;

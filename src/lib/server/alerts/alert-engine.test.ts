@@ -1,8 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  buildAlertCondition,
-  restartIncrease,
-} from "@/lib/server/alerts/alert-engine";
+import { buildAlertCondition } from "@/lib/server/alerts/alert-engine";
 import {
   DEFAULT_ALERT_RULES,
   type AlertRule,
@@ -34,17 +31,6 @@ describe("alert thresholds", () => {
     expect(
       buildAlertCondition(rule("host_cpu"), null, true, "CPU").active,
     ).toBe(false);
-  });
-});
-
-describe("PM2 restart loop", () => {
-  it("counts restarts added inside the rule window", () => {
-    expect(restartIncrease(12, 9)).toBe(3);
-  });
-
-  it("is unavailable without both snapshots and ignores counter resets", () => {
-    expect(restartIncrease(12, null)).toBeNull();
-    expect(restartIncrease(1, 12)).toBe(0);
   });
 });
 

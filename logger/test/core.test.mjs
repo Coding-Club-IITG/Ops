@@ -6,6 +6,8 @@ import {
   validateMetricEventV1,
 } from "@coding-club-iitg/ops-contract";
 
+process.env.NODE_ENV = "production";
+
 const config = (overrides = {}) => ({
   project: "ccw",
   service: "ccw-web",

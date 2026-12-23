@@ -7,6 +7,9 @@ module.exports = {
       args: "start",
       env: {
         NODE_ENV: "production",
+        ...(process.env.OPS_MONITORING && {
+          OPS_MONITORING: process.env.OPS_MONITORING,
+        }),
         PORT: 3005,
       },
     },
@@ -17,6 +20,9 @@ module.exports = {
       args: "worker",
       env: {
         NODE_ENV: "production",
+        ...(process.env.OPS_MONITORING && {
+          OPS_MONITORING: process.env.OPS_MONITORING,
+        }),
       },
     },
   ],

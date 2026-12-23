@@ -8,12 +8,13 @@ import {
 
 describe("service analytics helpers", () => {
   it("accepts only exact registered service names", () => {
-    expect(getRegisteredService("hab-api-v2")).toEqual({
-      service: "hab-api-v2",
-      project: "habit",
+    expect(getRegisteredService("ccw-web")).toEqual({
+      service: "ccw-web",
+      project: "ccw",
     });
-    expect(getRegisteredService("HAB-API-V2")).toBeNull();
-    expect(getRegisteredService("hab-api-v2 ")).toBeNull();
+    expect(getRegisteredService("hab-api-v2")).toBeNull();
+    expect(getRegisteredService("CCW-WEB")).toBeNull();
+    expect(getRegisteredService("ccw-web ")).toBeNull();
   });
 
   it("calculates interpolated percentiles without mutating input", () => {

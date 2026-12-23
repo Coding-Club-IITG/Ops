@@ -30,7 +30,11 @@ import styles from "@/features/ops.module.scss";
 
 type ChartValueKind = "percent" | "operations" | "bytes";
 
-export function InfrastructureView() {
+export function InfrastructureView({
+  processes,
+}: {
+  processes: Array<{ name: string; instances: number }>;
+}) {
   const [range, setRange] = useState<OpsRange>(DEFAULT_METRICS_RANGE);
   const load = useCallback(
     async () =>
@@ -271,9 +275,15 @@ export function InfrastructureView() {
 
         <article className={`${styles.panel} ${styles.panelWide}`}>
           <div className={styles.panelHeader}>
-            <h2>Registered PM2 processes</h2>
-            <StatusBadge tone={sampleStatus.tone}>
-              {sampleStatus.label}
+            <h2>Monitored PM2 processes</h2>
+            <StatusBadge
+              tone={
+                latest?.pm2Available === false ? "warning" : sampleStatus.tone
+              }
+            >
+              {latest?.pm2Available === false
+                ? "PM2 unavailable"
+                : sampleStatus.label}
             </StatusBadge>
           </div>
           <div className={styles.tableWrap}>
@@ -288,28 +298,53 @@ export function InfrastructureView() {
                   <th>Uptime</th>
                 </tr>
               </thead>
-              <tbody>
-                {latest?.pm2.map((process) => (
-                  <tr key={process.name}>
-                    <td>
-                      <strong>{process.name}</strong>
-                    </td>
-                    <td>
-                      <StatusBadge tone={processStatusTone(process.status)}>
-                        {process.status}
-                      </StatusBadge>
-                    </td>
-                    <td>{formatPercent(process.cpuPercent)}</td>
-                    <td>{formatBytes(process.memoryBytes)}</td>
-                    <td>{process.restartCount}</td>
-                    <td>{formatDuration(process.uptimeSeconds)}</td>
-                  </tr>
-                ))}
-              </tbody>
+              {latest &&
+                latest.pm2Available !== false &&
+                processes.map(({ name, instances }) => {
+                  const workers = latest.pm2.filter(
+                    (process) => process.name === name,
+                  );
+                  const online = workers.filter(
+                    (process) => process.status === "online",
+                  ).length;
+                  return (
+                    <tbody key={name}>
+                      <tr>
+                        <th colSpan={6} scope="rowgroup">
+                          {name} · {online}/{instances} online
+                        </th>
+                      </tr>
+                      {workers.map((process, index) => (
+                        <tr key={process.pmId ?? "legacy-" + index}>
+                          <td>
+                            {process.pmId === undefined
+                              ? "Worker " + (index + 1)
+                              : "PM2 #" + process.pmId}
+                          </td>
+                          <td>
+                            <StatusBadge
+                              tone={processStatusTone(process.status)}
+                            >
+                              {process.status}
+                            </StatusBadge>
+                          </td>
+                          <td>{formatPercent(process.cpuPercent)}</td>
+                          <td>{formatBytes(process.memoryBytes)}</td>
+                          <td>{process.restartCount}</td>
+                          <td>{formatDuration(process.uptimeSeconds)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  );
+                })}
             </table>
-            {!latest?.pm2.length && (
+            {(!latest ||
+              latest.pm2Available === false ||
+              !processes.length) && (
               <div className={styles.empty}>
-                No registered PM2 processes reported.
+                {latest?.pm2Available === false
+                  ? "Could not read PM2 processes."
+                  : "No PM2 processes reported."}
               </div>
             )}
           </div>

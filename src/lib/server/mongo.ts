@@ -22,7 +22,10 @@ export function getMongoClient(): MongoClient {
 
 export async function getMongoDatabase(): Promise<Db> {
   const client = getMongoClient();
-  globalForMongo.opsMongoConnection ??= client.connect();
+  globalForMongo.opsMongoConnection ??= client.connect().catch((error) => {
+    globalForMongo.opsMongoConnection = undefined;
+    throw error;
+  });
   await globalForMongo.opsMongoConnection;
   return client.db();
 }

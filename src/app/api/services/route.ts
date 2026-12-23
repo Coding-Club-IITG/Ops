@@ -1,3 +1,4 @@
+import { visibleProcesses } from "@/lib/server/metrics/metrics-visibility";
 import { getServiceSummaries } from "@/lib/server/logs/log-repository";
 import { getLatestMetricSnapshot } from "@/lib/server/metrics/metrics-store";
 import {
@@ -16,7 +17,7 @@ export async function GET(request: Request): Promise<Response> {
     ]);
     return Response.json({
       data: services,
-      processes: metrics?.pm2 ?? [],
+      processes: visibleProcesses(metrics?.pm2 ?? []),
       fetchedAt: new Date().toISOString(),
     });
   } catch (error) {

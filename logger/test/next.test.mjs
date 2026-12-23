@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createNextOpsLogger } from "../dist/next.js";
 
+process.env.NODE_ENV = "production";
+
 const cfg = {
   project: "ccw",
   service: "ccw-web",
@@ -36,7 +38,7 @@ test("maps only completed allow-listed API request spans", async () => {
   spanProcessor.onEnd(
     span({
       "next.span_type": "BaseServer.handleRequest",
-      "next.route": "/page",
+      "next.route": "/apiary",
       "http.request.method": "GET",
       "http.response.status_code": 500,
     }),

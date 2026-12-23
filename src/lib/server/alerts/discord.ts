@@ -1,3 +1,4 @@
+import { monitoredRule } from "@/lib/server/alerts/alert-rules";
 import { getRuntimeConfig } from "@/lib/server/env";
 import { getPostgresPool } from "@/lib/server/postgres";
 import {
@@ -98,7 +99,8 @@ async function claimDelivery(): Promise<Delivery | "skipped" | null> {
       `SELECT n.id,n.alert_id AS "alertId",n.kind,n.attempts,a.rule_key AS "ruleKey",a.target,a.severity,
        a.summary,a.value,a.threshold,a.pending_since AS "pendingSince",a.fired_at AS "firedAt",a.resolved_at AS "resolvedAt"
        FROM ops.alert_notifications n JOIN ops.alert_instances a ON a.id=n.alert_id
-       WHERE n.status IN ('pending','failed') AND n.next_attempt_at <= NOW() AND n.attempts < 5
+       WHERE ((n.status IN ('pending','failed') AND n.attempts < 5) OR n.status = 'sending')
+         AND n.next_attempt_at <= NOW()
        ORDER BY n.created_at FOR UPDATE OF n SKIP LOCKED LIMIT 1`,
     );
     const row = result.rows[0];
@@ -110,16 +112,17 @@ async function claimDelivery(): Promise<Delivery | "skipped" | null> {
       `SELECT 1 FROM ops.alert_mutes WHERE target=$1 AND (expires_at IS NULL OR expires_at > NOW())`,
       [row.target],
     );
-    if (muted.rowCount) {
+    const retired = !row.ruleKey.startsWith("security_") && !monitoredRule(row);
+    if (muted.rowCount || retired) {
       await client.query(
-        `UPDATE ops.alert_notifications SET status='suppressed',last_error='target muted' WHERE id=$1`,
-        [row.id],
+        `UPDATE ops.alert_notifications SET status='suppressed',last_error=$2 WHERE id=$1`,
+        [row.id, retired ? "monitoring disabled" : "target muted"],
       );
       await client.query("COMMIT");
       return "skipped";
     }
     await client.query(
-      `UPDATE ops.alert_notifications SET status='sending',attempts=attempts+1 WHERE id=$1`,
+      `UPDATE ops.alert_notifications SET status='sending',attempts=attempts+1,next_attempt_at=NOW()+INTERVAL '2 minutes' WHERE id=$1`,
       [row.id],
     );
     await client.query("COMMIT");

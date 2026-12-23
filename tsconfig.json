@@ -19,6 +19,7 @@
       }
     ],
     "paths": {
+      "@coding-club-iitg/ops-contract": ["./contract/index.ts"],
       "@/*": ["./src/*"],
       "@contract/*": ["./contract/*"]
     }

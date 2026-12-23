@@ -112,6 +112,7 @@ export type ServiceSummary = {
 };
 
 export type Pm2Metric = {
+  pmId?: number;
   name: string;
   status: string;
   uptimeSeconds: number;
@@ -177,6 +178,7 @@ export type MetricSnapshot = {
     }>;
   };
   pm2: Pm2Metric[];
+  pm2Available?: boolean;
   topProcesses?: { cpu: OsProcessMetric[]; memory: OsProcessMetric[] };
 };
 
@@ -257,6 +259,8 @@ export type ServiceAnalytics = {
   };
   buckets: ServiceAnalyticsBucket[];
   saturation: Array<{
+    online: number;
+    down: number;
     timestamp: string;
     cpuPercent: number;
     memoryBytes: number;

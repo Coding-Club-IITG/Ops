@@ -4,42 +4,36 @@ import type {
   MetricSnapshot,
   Pm2Metric,
 } from "@/lib/server/metrics/metrics-types";
-import { LOG_EVENT_SERVICES } from "@contract/project-registry";
+import { monitoring } from "@/lib/server/monitoring";
 
-const REGISTERED_PROCESSES = new Set([
-  "ops-web",
-  "ops-worker",
-  ...LOG_EVENT_SERVICES,
-]);
-
-async function collectPm2(): Promise<Pm2Metric[]> {
+async function collectPm2(): Promise<Pm2Metric[] | null> {
+  if (!monitoring.processes.size) return [];
   return new Promise((resolve) => {
     pm2.connect((connectError) => {
-      if (connectError) return resolve([]);
+      if (connectError) return resolve(null);
       pm2.list((listError, processes) => {
         pm2.disconnect();
-        if (listError) return resolve([]);
+        if (listError) return resolve(null);
         resolve(
-          processes
-            .filter(
-              (process) =>
-                process.name && REGISTERED_PROCESSES.has(process.name),
-            )
-            .map((process) => ({
-              name: process.name ?? "unknown",
-              status: process.pm2_env?.status ?? "unknown",
-              uptimeSeconds: process.pm2_env?.pm_uptime
-                ? Math.max(
-                    0,
-                    Math.floor(
-                      (Date.now() - process.pm2_env.pm_uptime) / 1_000,
-                    ),
-                  )
-                : 0,
-              restartCount: process.pm2_env?.restart_time ?? 0,
-              cpuPercent: process.monit?.cpu ?? 0,
-              memoryBytes: process.monit?.memory ?? 0,
-            })),
+          processes.flatMap(({ name, pm_id, pm2_env, monit }) => {
+            if (!name || !monitoring.processes.has(name)) return [];
+            return [
+              {
+                name,
+                pmId: pm_id,
+                status: pm2_env?.status ?? "unknown",
+                uptimeSeconds: pm2_env?.pm_uptime
+                  ? Math.max(
+                      0,
+                      Math.floor((Date.now() - pm2_env.pm_uptime) / 1_000),
+                    )
+                  : 0,
+                restartCount: pm2_env?.restart_time ?? 0,
+                cpuPercent: monit?.cpu ?? 0,
+                memoryBytes: monit?.memory ?? 0,
+              },
+            ];
+          }),
         );
       });
     });
@@ -167,7 +161,8 @@ export async function collectMetricSnapshot(): Promise<MetricSnapshot> {
       errors: interfaceMetrics.reduce((sum, item) => sum + item.errors, 0),
       interfaces: interfaceMetrics,
     },
-    pm2: pm2Metrics,
+    pm2: pm2Metrics ?? [],
+    pm2Available: pm2Metrics !== null,
     topProcesses: {
       cpu: [...processMetrics]
         .sort((left, right) => right.cpuPercent - left.cpuPercent)

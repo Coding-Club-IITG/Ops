@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { LOG_EVENT_SERVICES } from "@contract/project-registry";
 import { StatusBadge } from "@/components/StatusBadge";
 import { Pagination } from "@/components/Pagination";
 import { apiFetch } from "@/lib/api";
@@ -56,7 +55,13 @@ function value(rule: AlertRuleKey, input: number | null) {
   return formatIndianNumber(Math.round(input));
 }
 
-export function AlertsView({ admin }: { admin: boolean }) {
+type AlertTargets = { services: string[]; processes: string[] };
+
+export function AlertsView({
+  admin,
+  services,
+  processes,
+}: { admin: boolean } & AlertTargets) {
   const router = useRouter(),
     pathname = usePathname(),
     searchParams = useSearchParams();
@@ -223,11 +228,13 @@ export function AlertsView({ admin }: { admin: boolean }) {
                 }
               >
                 <option value="">All rules</option>
-                {Object.entries(LABELS).map(([key, label]) => (
-                  <option key={key} value={key}>
-                    {label}
-                  </option>
-                ))}
+                {Object.entries(LABELS)
+                  .filter(([key]) => admin || !key.startsWith("security_"))
+                  .map(([key, label]) => (
+                    <option key={key} value={key}>
+                      {label}
+                    </option>
+                  ))}
               </select>
             </label>
             <label className={styles.fieldLabel}>
@@ -241,7 +248,7 @@ export function AlertsView({ admin }: { admin: boolean }) {
               >
                 <option value="">All targets</option>
                 <option value="host">host</option>
-                {LOG_EVENT_SERVICES.map((s) => (
+                {Array.from(new Set([...services, ...processes])).map((s) => (
                   <option key={s}>{s}</option>
                 ))}
               </select>
@@ -369,7 +376,13 @@ export function AlertsView({ admin }: { admin: boolean }) {
           />
         </div>
       </section>
-      <RulesPanel rules={rules} admin={admin} act={act} />
+      <RulesPanel
+        services={services}
+        processes={processes}
+        rules={rules}
+        admin={admin}
+        act={act}
+      />
     </main>
   );
 }
@@ -429,6 +442,8 @@ function MuteButton({
 }
 
 function RulesPanel({
+  services,
+  processes,
   rules,
   admin,
   act,
@@ -436,9 +451,13 @@ function RulesPanel({
   rules: AlertRule[];
   admin: boolean;
   act: (action: () => Promise<unknown>, message: string) => Promise<void>;
-}) {
-  const [newTarget, setNewTarget] = useState<string>(LOG_EVENT_SERVICES[0]),
+} & AlertTargets) {
+  const [selectedTarget, setNewTarget] = useState(""),
     [newKey, setNewKey] = useState<AlertRuleKey>(SERVICE_RULES[0]);
+  const options = newKey.startsWith("pm2_") ? processes : services;
+  const newTarget = options.includes(selectedTarget)
+    ? selectedTarget
+    : (options[0] ?? "");
   const addOverride = () => {
     const base = rules.find((r) => r.ruleKey === newKey && r.target === "*");
     if (!base) return Promise.resolve();
@@ -470,13 +489,13 @@ function RulesPanel({
         {admin && (
           <div className={styles.ruleOverride}>
             <label className={styles.fieldLabel}>
-              Service
+              Target
               <select
                 className={styles.select}
                 value={newTarget}
                 onChange={(e) => setNewTarget(e.target.value)}
               >
-                {LOG_EVENT_SERVICES.map((s) => (
+                {options.map((s) => (
                   <option key={s}>{s}</option>
                 ))}
               </select>
@@ -497,16 +516,22 @@ function RulesPanel({
             </label>
             <button
               className={styles.secondaryButton}
+              disabled={
+                !newTarget ||
+                rules.some(
+                  (r) => r.ruleKey === newKey && r.target === newTarget,
+                )
+              }
               onClick={() => void addOverride()}
             >
-              Add/update override
+              Add override
             </button>
           </div>
         )}
         <div className={styles.ruleGrid}>
           {rules.map((rule) => (
             <RuleEditor
-              key={`${rule.ruleKey}:${rule.target}`}
+              key={[rule.ruleKey, rule.target, rule.updatedAt].join(":")}
               rule={rule}
               admin={admin}
               act={act}
@@ -528,7 +553,6 @@ function RuleEditor({
   act: (action: () => Promise<unknown>, message: string) => Promise<void>;
 }) {
   const [draft, setDraft] = useState(rule);
-  useEffect(() => setDraft(rule), [rule]);
   const set = <K extends keyof AlertRule>(key: K, input: AlertRule[K]) =>
     setDraft((current) => ({ ...current, [key]: input }));
   return (

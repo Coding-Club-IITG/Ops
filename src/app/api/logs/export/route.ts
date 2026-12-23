@@ -15,7 +15,8 @@ export async function GET(request: Request): Promise<Response> {
   if (!operator) return unauthorizedResponse();
   try {
     const raw = Object.fromEntries(new URL(request.url).searchParams.entries());
-    const window = clampExportWindow(raw.from, raw.to);
+    const { from, to } = logsQuerySchema.parse(raw);
+    const window = clampExportWindow(from, to);
     const query = logsQuerySchema.parse({
       ...raw,
       ...window,

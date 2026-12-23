@@ -1,10 +1,28 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   buildLogVolumeBuckets,
   buildLogWhere,
   selectLogBucketDuration,
   serializeDiagnosticJson,
+  storeDeadLetter,
 } from "@/lib/server/logs/log-repository";
+
+const { query } = vi.hoisted(() => ({ query: vi.fn() }));
+vi.mock("@/lib/server/postgres", () => ({
+  getPostgresPool: () => ({ query }),
+}));
+
+it("serializes log dead letter issues as a JSON array", async () => {
+  const validationIssues = [{ path: "", message: "Invalid JSON" }];
+  await storeDeadLetter({
+    streamId: "123-0",
+    payloadHash: "a".repeat(64),
+    failureCode: "invalid_json",
+    validationIssues,
+    deliveryCount: 5,
+  });
+  expect(query.mock.calls[0][1][3]).toBe(JSON.stringify(validationIssues));
+});
 
 describe("diagnostic PostgreSQL serialization", () => {
   it("encodes frames and causes as JSON rather than PostgreSQL arrays", () => {

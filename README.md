@@ -35,6 +35,7 @@ pnpm lint
 pnpm build
 pnpm contract:check
 pnpm logger:check
+pnpm format:check
 ```
 
 The repository also publishes the frozen `@coding-club-iitg/ops-contract` and

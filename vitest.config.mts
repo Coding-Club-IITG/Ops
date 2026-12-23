@@ -8,5 +8,18 @@ export default defineConfig({
       "@contract": path.resolve(import.meta.dirname, "contract"),
     },
   },
-  test: { environment: "node", include: ["src/**/*.test.ts"] },
+  test: {
+    env: {
+      OPS_MONITORING: JSON.stringify([
+        { process: "ccw-web" },
+        { process: "ccw-worker" },
+        { process: "coursehub-backend", instances: 4 },
+        { process: "coursehub-jobs" },
+        { process: "ops-web" },
+        { process: "ops-worker" },
+      ]),
+    },
+    environment: "node",
+    include: ["src/**/*.test.ts"],
+  },
 });

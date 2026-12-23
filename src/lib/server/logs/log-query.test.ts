@@ -60,6 +60,12 @@ describe("log query validation", () => {
     ).toThrow();
   });
 
+  it("bounds open-ended ranges against the current time", () => {
+    expect(() =>
+      parseLogsQuery("http://ops.test/api/logs?from=2000-01-01T00:00:00Z"),
+    ).toThrow();
+  });
+
   it("rejects invalid methods and status classes", () => {
     expect(() =>
       parseLogsQuery("http://ops.test/api/logs?method=get"),

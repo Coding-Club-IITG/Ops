@@ -1,7 +1,7 @@
 import type { LogEventV1 } from "@contract/log-event-v1";
 import { getPostgresPool } from "@/lib/server/postgres";
 import type { LogsQuery } from "@/lib/server/logs/log-query";
-import { LOG_EVENT_SERVICE_DEFINITIONS } from "@contract/project-registry";
+import { monitoring } from "@/lib/server/monitoring";
 import type { LogDiagnostic } from "@/lib/server/logs/log-diagnostics";
 import { CORRELATION_TIMELINE_LIMIT } from "@/lib/ops-constants";
 
@@ -90,7 +90,7 @@ const SELECT_COLUMNS = `
   CASE WHEN diagnostic_fingerprint IS NULL THEN NULL ELSE jsonb_build_object(
     'fingerprint', diagnostic_fingerprint,
     'redactionCount', diagnostic_redaction_count,
-    'available', diagnostic_available
+    'available', diagnostic_available AND EXISTS (SELECT 1 FROM ops.log_event_diagnostics d WHERE d.event_id = log_events.event_id AND d.expires_at > NOW())
   ) END AS diagnostic,
   attributes,
   ingested_at AS "ingestedAt"`;
@@ -404,12 +404,14 @@ export async function getLogVolume(
 export async function getServiceSummaries(): Promise<
   Array<Record<string, unknown>>
 > {
-  const values = LOG_EVENT_SERVICE_DEFINITIONS.flatMap(
-    ({ service, project }) => [service, project],
-  );
-  const registeredServicesSql = LOG_EVENT_SERVICE_DEFINITIONS.map(
-    (_, index) => `($${index * 2 + 1}::text, $${index * 2 + 2}::text)`,
-  ).join(", ");
+  if (!monitoring.definitions.length) return [];
+  const values = monitoring.definitions.flatMap(({ service, project }) => [
+    service,
+    project,
+  ]);
+  const registeredServicesSql = monitoring.definitions
+    .map((_, index) => `($${index * 2 + 1}::text, $${index * 2 + 2}::text)`)
+    .join(", ");
   const result = await getPostgresPool().query(
     `
     WITH services(service, project) AS (VALUES ${registeredServicesSql})
@@ -463,7 +465,7 @@ export async function storeDeadLetter(input: {
       input.streamId,
       input.payloadHash,
       input.failureCode,
-      input.validationIssues,
+      JSON.stringify(input.validationIssues),
       input.deliveryCount,
     ],
   );

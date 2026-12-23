@@ -1,5 +1,6 @@
 import type { LogEventProject, LogEventService } from "@contract/log-event-v1";
-import { LOG_EVENT_SERVICE_DEFINITIONS } from "@contract/project-registry";
+import { monitoring } from "@/lib/server/monitoring";
+import { summarizePm2 } from "@/lib/server/metrics/pm2";
 import type { MetricsRange } from "@/lib/server/logs/log-query";
 import { selectLogBucketDuration } from "@/lib/server/logs/log-repository";
 import { getMetricSnapshots } from "@/lib/server/metrics/metrics-store";
@@ -32,7 +33,7 @@ export function getRegisteredService(service: string): {
   service: LogEventService;
   project: LogEventProject;
 } | null {
-  const match = LOG_EVENT_SERVICE_DEFINITIONS.find(
+  const match = monitoring.definitions.find(
     (definition) => definition.service === service,
   );
   return match ? { service: match.service, project: match.project } : null;
@@ -108,6 +109,9 @@ export async function getServiceAnalytics(
     OPS_RANGE_MILLISECONDS[range],
   );
   const interval = `${bucketDurationSeconds} seconds`;
+  const process = Array.from(monitoring.processes.values()).find(
+    ({ target }) => target === service,
+  );
   const [aggregateResult, bucketResult, metricSnapshots] = await Promise.all([
     getPostgresPool().query<AggregateRow>(
       `SELECT
@@ -144,7 +148,7 @@ export async function getServiceAnalytics(
        GROUP BY 1 ORDER BY 1 ASC`,
       [interval, service, from, now],
     ),
-    getMetricSnapshots(range),
+    process ? getMetricSnapshots(range) : [],
   ]);
 
   const aggregate = aggregateResult.rows[0];
@@ -166,26 +170,25 @@ export async function getServiceAnalytics(
     };
   });
   const saturation = metricSnapshots.flatMap((snapshot) => {
-    const process = snapshot.pm2.find((metric) => metric.name === service);
-    return process
-      ? [
-          {
-            timestamp: new Date(snapshot.measuredAt).toISOString(),
-            cpuPercent: process.cpuPercent,
-            memoryBytes:
-              process.memoryBytes ?? (process.memoryMb ?? 0) * 1_024 * 1_024,
-          },
-        ]
-      : [];
+    if (!process || snapshot.pm2Available === false) return [];
+    const workers = snapshot.pm2.filter(
+      (metric) => metric.name === process.name,
+    );
+    if (!workers.length) return [];
+    return [
+      {
+        timestamp: new Date(snapshot.measuredAt).toISOString(),
+        ...summarizePm2(workers, process.instances),
+      },
+    ];
   });
   const metricsLastSeenAt = saturation.at(-1)?.timestamp ?? null;
   const eventsLastSeenAt = aggregate?.lastSeenAt
     ? new Date(aggregate.lastSeenAt).toISOString()
     : null;
-  const pm2Telemetry = pm2TelemetryState(
-    metricSnapshots.length,
-    saturation.length,
-  );
+  const pm2Telemetry = saturation.some((sample) => sample.down > 0)
+    ? "partial"
+    : pm2TelemetryState(metricSnapshots.length, saturation.length);
 
   return {
     service,
@@ -225,7 +228,8 @@ export async function getServiceAnalytics(
     },
     pm2Telemetry,
     partial:
-      (httpCount > 0 && saturation.length === 0) || pm2Telemetry === "partial",
+      (!!process && httpCount > 0 && saturation.length === 0) ||
+      pm2Telemetry === "partial",
     fetchedAt: now.toISOString(),
   } as const;
 }

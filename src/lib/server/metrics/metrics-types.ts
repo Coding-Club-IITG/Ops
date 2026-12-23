@@ -1,4 +1,5 @@
 export type Pm2Metric = {
+  pmId?: number;
   name: string;
   status: string;
   uptimeSeconds: number;
@@ -67,6 +68,7 @@ export type MetricSnapshot = {
     }>;
   };
   pm2: Pm2Metric[];
+  pm2Available?: boolean;
   topProcesses?: {
     cpu: OsProcessMetric[];
     memory: OsProcessMetric[];

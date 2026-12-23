@@ -21,6 +21,7 @@ import {
   X,
 } from "lucide-react";
 import { apiFetch } from "@/lib/api";
+import { logWindow } from "@/features/log-window";
 import { StatusBadge, type StatusTone } from "@/components/StatusBadge";
 import { ChartTooltip } from "@/components/ChartTooltip";
 import { Pagination } from "@/components/Pagination";
@@ -46,7 +47,6 @@ import {
   OPS_RANGES,
   OPS_RANGE_MILLISECONDS,
   type OpsRange,
-  isOpsRange,
 } from "@/lib/ops-constants";
 import {
   formatIndianNumber,
@@ -125,17 +125,6 @@ function queryFromParams(params: URLSearchParams): LogsQuery {
     order: params.get("order") === "asc" ? "asc" : "desc",
   };
 }
-function activeQuery(params: URLSearchParams): LogsQuery {
-  const query = queryFromParams(params);
-  const range = params.get("range") ?? DEFAULT_LOGS_RANGE;
-  if (!isOpsRange(range)) return query;
-  const to = new Date();
-  return {
-    ...query,
-    from: new Date(to.getTime() - OPS_RANGE_MILLISECONDS[range]).toISOString(),
-    to: to.toISOString(),
-  };
-}
 function columnsFromParams(params: URLSearchParams): LogViewColumn[] {
   const allowed = new Set(COLUMN_OPTIONS.map((column) => column.id));
   const columns = (params.get("columns")?.split(",") ?? []).filter(
@@ -150,7 +139,12 @@ export function LogsView() {
   const searchParams = useSearchParams();
   const paramsKey = searchParams.toString();
   const params = useMemo(() => new URLSearchParams(paramsKey), [paramsKey]);
-  const query = useMemo(() => activeQuery(params), [params]);
+  const query = useMemo(() => queryFromParams(params), [params]);
+  const range =
+    params.get("range") ??
+    (query.from || query.to ? "custom" : DEFAULT_LOGS_RANGE);
+  const [exportQuery, setExportQuery] = useState(query);
+  const requestId = useRef(0);
   const visibleColumns = useMemo(() => columnsFromParams(params), [params]);
   const [searchText, setSearchText] = useState(params.get("q") ?? "");
   const [events, setEvents] = useState<StoredLogEvent[]>([]);
@@ -188,7 +182,11 @@ export function LogsView() {
   );
 
   useEffect(() => {
-    if (!searchParams.has("range") && !searchParams.has("from")) {
+    if (
+      !searchParams.has("range") &&
+      !searchParams.has("from") &&
+      !searchParams.has("to")
+    ) {
       const next = new URLSearchParams(searchParams.toString());
       next.set("range", DEFAULT_LOGS_RANGE);
       replaceParams(next);
@@ -203,8 +201,9 @@ export function LogsView() {
   );
 
   const refresh = useCallback(async () => {
+    const id = ++requestId.current;
     try {
-      const apiQuery = query as Record<string, unknown>;
+      const apiQuery = logWindow(query, range);
       const [logs, chart] = await Promise.all([
         apiFetch("/logs", {}, apiQuery) as Promise<{
           data: StoredLogEvent[];
@@ -213,18 +212,21 @@ export function LogsView() {
         }>,
         apiFetch("/logs/volume", {}, apiQuery) as Promise<LogVolumeResponse>,
       ]);
+      if (id !== requestId.current) return;
+      setExportQuery(apiQuery);
       setEvents(logs.data);
       setTotal(logs.total);
       setIsAdmin(logs.operatorRole === "admin");
       setVolume(chart);
       setError(null);
     } catch (cause) {
+      if (id !== requestId.current) return;
       console.error(cause);
       setError("Logs are temporarily unavailable");
     } finally {
-      setLoading(false);
+      if (id === requestId.current) setLoading(false);
     }
-  }, [query]);
+  }, [query, range]);
   const loadViews = useCallback(async () => {
     try {
       setViews(((await apiFetch("/log-views")) as { data: LogView[] }).data);
@@ -242,13 +244,31 @@ export function LogsView() {
   useEffect(() => {
     const stream = new EventSource("/api/logs/stream");
     let timer: ReturnType<typeof setTimeout> | undefined;
-    stream.addEventListener("ready", () => setLive(true));
-    stream.addEventListener("log", () => {
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(() => void refresh(), 250);
+    let closed = false;
+    let pending = false;
+    let reconnecting = false;
+    const schedule = () => {
+      pending = true;
+      if (timer || closed) return;
+      timer = setTimeout(async () => {
+        pending = false;
+        await refresh();
+        timer = undefined;
+        if (pending) schedule();
+      }, 1_000);
+    };
+    stream.addEventListener("ready", () => {
+      setLive(true);
+      if (reconnecting) schedule();
+      reconnecting = false;
     });
-    stream.onerror = () => setLive(false);
+    stream.addEventListener("log", schedule);
+    stream.onerror = () => {
+      reconnecting = true;
+      setLive(false);
+    };
     return () => {
+      closed = true;
       if (timer) clearTimeout(timer);
       stream.close();
     };
@@ -373,17 +393,16 @@ export function LogsView() {
     }
   };
 
-  const range = params.get("range") ?? DEFAULT_LOGS_RANGE;
   const page = Math.floor((query.offset ?? 0) / DEFAULT_PAGE_SIZE) + 1;
   const pages = Math.max(1, Math.ceil(total / DEFAULT_PAGE_SIZE));
   const exportUrl = useMemo(() => {
     const exportParams = new URLSearchParams();
-    Object.entries(query).forEach(([key, value]) => {
+    Object.entries(exportQuery).forEach(([key, value]) => {
       if (value !== undefined && key !== "limit" && key !== "offset")
         exportParams.set(key, String(value));
     });
     return `/api/logs/export?${exportParams}`;
-  }, [query]);
+  }, [exportQuery]);
   const serviceOptions = useMemo(
     () =>
       LOG_EVENT_PROJECT_REGISTRY.filter(
@@ -402,7 +421,7 @@ export function LogsView() {
       <div className={styles.headerRow}>
         <div>
           <p className={styles.eyebrow}>LogEventV1</p>
-          <h1 className={styles.heading}>Production logs</h1>
+          <h1 className={styles.heading}>Logs</h1>
           <p className={styles.subheading}>
             Shareable investigations over stored, allow-listed operational
             fields.
@@ -730,9 +749,7 @@ export function LogsView() {
             {!loading && events.length === 0 && (
               <div className={styles.empty}>No events match these filters.</div>
             )}
-            {loading && (
-              <div className={styles.empty}>Loading production events…</div>
-            )}
+            {loading && <div className={styles.empty}>Loading events…</div>}
           </div>
           <Pagination
             total={total}

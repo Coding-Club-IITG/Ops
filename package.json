@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "concurrently -k -n web,worker -c cyan,magenta \"next dev -p 3005\" \"node --env-file-if-exists=.env.local --import tsx src/worker/index.ts src/worker.ts\"",
+    "dev": "concurrently -k -n web,worker -c cyan,magenta \"next dev -p 3005\" \"node --env-file-if-exists=.env.local --import tsx src/worker/index.ts\"",
     "worker": "node --env-file-if-exists=.env.local --import tsx src/worker/index.ts",
     "dev:web": "next dev -p 3005",
     "contract:check": "pnpm --filter @coding-club-iitg/ops-contract check",

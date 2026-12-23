@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { createExpressOpsLogger } from "../dist/express.js";
 
+process.env.NODE_ENV = "production";
+
 const cfg = {
   project: "habit",
   service: "hab-gateway",

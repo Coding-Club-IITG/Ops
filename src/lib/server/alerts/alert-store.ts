@@ -30,13 +30,17 @@ export function parseAlertQuery(url: string) {
   );
 }
 
-export async function listAlerts(query: z.infer<typeof alertQuerySchema>) {
+export async function listAlerts(
+  query: z.infer<typeof alertQuerySchema>,
+  role: "admin" | "viewer",
+) {
   const values: unknown[] = [];
   const clauses: string[] = [];
   const add = (sql: string, value: unknown) => {
     values.push(value);
     clauses.push(sql.replace("?", `$${values.length}`));
   };
+  if (role !== "admin") clauses.push("rule_key NOT LIKE 'security%'");
   if (query.status) add("status=?", query.status);
   if (query.severity) add("severity=?", query.severity);
   if (query.ruleKey) add("rule_key=?", query.ruleKey);
@@ -47,30 +51,32 @@ export async function listAlerts(query: z.infer<typeof alertQuerySchema>) {
   const pool = getPostgresPool();
   const [rows, total, mutes, failures] = await Promise.all([
     pool.query(
-      `${`SELECT id,rule_key AS "ruleKey",target,severity,status,summary,value,threshold,
+      `SELECT id,rule_key AS "ruleKey",target,severity,status,summary,value,threshold,
       pending_since AS "pendingSince",fired_at AS "firedAt",resolved_at AS "resolvedAt",
       resolution_reason AS "resolutionReason",last_evaluated_at AS "lastEvaluatedAt",
       last_notification_at AS "lastNotificationAt",
       (SELECT status FROM ops.alert_notifications WHERE alert_id=ops.alert_instances.id ORDER BY created_at DESC LIMIT 1) AS "lastDeliveryStatus"
       FROM ops.alert_instances ${where}
       ORDER BY CASE status WHEN 'firing' THEN 0 WHEN 'pending' THEN 1 ELSE 2 END, updated_at DESC
-      LIMIT $${values.length + 1} OFFSET $${values.length + 2}`}`,
+      LIMIT $${values.length + 1} OFFSET $${values.length + 2}`,
       [...values, query.limit, query.offset],
     ),
     pool.query<{ count: string }>(
       `SELECT COUNT(*) AS count FROM ops.alert_instances ${where}`,
       values,
     ),
-    listAlertMutes(),
-    pool.query<{ count: string }>(
-      `SELECT COUNT(*) AS count FROM ops.alert_notifications WHERE status='failed'`,
-    ),
+    role === "admin" ? listAlertMutes() : [],
+    role === "admin"
+      ? pool.query<{ count: string }>(
+          `SELECT COUNT(*) AS count FROM ops.alert_notifications WHERE status='failed'`,
+        )
+      : null,
   ]);
   return {
     data: rows.rows.map((row) => serializeDates(row)),
     total: Number(total.rows[0]?.count ?? 0),
     mutes,
-    failedDeliveries: Number(failures.rows[0]?.count ?? 0),
+    failedDeliveries: Number(failures?.rows[0]?.count ?? 0),
   };
 }
 

@@ -55,7 +55,12 @@ export class OpsNextSpanProcessor implements SpanProcessor {
       const spanType = stringAttribute(span, ["next.span_type"]);
       if (spanType !== "BaseServer.handleRequest") return;
       const route = stringAttribute(span, ["next.route", "http.route"]);
-      if (!route?.startsWith("/api") || !isSafeRouteTemplate(route)) return;
+      if (
+        !route ||
+        (route !== "/api" && !route.startsWith("/api/")) ||
+        !isSafeRouteTemplate(route)
+      )
+        return;
       const method = stringAttribute(span, [
         "http.request.method",
         "http.method",

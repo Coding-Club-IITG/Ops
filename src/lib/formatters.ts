@@ -38,7 +38,7 @@ export function formatIstTime(value: string | Date): string {
 }
 
 export function formatIstInput(value?: string | null): string {
-  if (!value) return "";
+  if (!value || !Number.isFinite(Date.parse(value))) return "";
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: IST_TIME_ZONE,
     year: "numeric",
@@ -64,7 +64,7 @@ export function formatBytes(value = 0): string {
   const units = ["B", "KiB", "MiB", "GiB", "TiB"];
   const index = Math.min(
     units.length - 1,
-    Math.floor(Math.log(value) / Math.log(1_024)),
+    Math.max(0, Math.floor(Math.log(value) / Math.log(1_024))),
   );
   return `${(value / 1_024 ** index).toFixed(index === 0 ? 0 : 1)} ${units[index]}`;
 }

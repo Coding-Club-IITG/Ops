@@ -1,5 +1,8 @@
 import { timingSafeEqual } from "node:crypto";
-import { parseLogEventV1 } from "@contract/log-event-v1";
+import {
+  LogEventV1ValidationError,
+  parseLogEventV1,
+} from "@contract/log-event-v1";
 import { z } from "zod";
 import { getRuntimeConfig } from "@/lib/server/env";
 import {
@@ -133,7 +136,7 @@ export async function POST(request: Request): Promise<Response> {
     if (
       error instanceof SyntaxError ||
       error instanceof z.ZodError ||
-      error instanceof TypeError
+      error instanceof LogEventV1ValidationError
     )
       return Response.json(
         { error: "Invalid ingestion payload" },

@@ -1,17 +1,21 @@
 import { randomUUID } from "node:crypto";
-import { LOG_EVENT_SERVICES } from "@contract/project-registry";
+import { monitoring } from "@/lib/server/monitoring";
+import { summarizePm2, maxWorkerRestarts } from "@/lib/server/metrics/pm2";
 import { getPostgresPool } from "@/lib/server/postgres";
 import {
   getLatestMetricSnapshot,
-  getObservedPm2Names,
   getPm2RestartBaseline,
 } from "@/lib/server/metrics/metrics-store";
-import { effectiveRule, listAlertRules } from "@/lib/server/alerts/alert-rules";
+import {
+  effectiveRule,
+  listAlertRules,
+  SERVICE_RULE_KEYS,
+  PM2_RULE_KEYS,
+} from "@/lib/server/alerts/alert-rules";
 import {
   ALERT_RULE_LABELS,
   type AlertCondition,
   type AlertRule,
-  type AlertRuleKey,
 } from "@/lib/server/alerts/alert-types";
 
 type ServiceSignal = {
@@ -44,21 +48,13 @@ export function buildAlertCondition(
   };
 }
 
-export function restartIncrease(
-  current: number | null,
-  baseline: number | null,
-): number | null {
-  if (current === null || baseline === null) return null;
-  return Math.max(0, current - baseline);
-}
-
 async function getServiceSignals(
   rules: AlertRule[],
   now: Date,
 ): Promise<Map<string, ServiceSignal>> {
   const [recentRows, latest] = await Promise.all([
     Promise.all(
-      LOG_EVENT_SERVICES.map(async (service) => {
+      monitoring.services.map(async (service) => {
         const errorWindow =
           effectiveRule(rules, "http_5xx_rate", service)?.windowSeconds ?? 300;
         const latencyWindow =
@@ -88,11 +84,12 @@ async function getServiceSignals(
       }),
     ),
     getPostgresPool().query<{ service: string; lastSeenAt: Date | string }>(
-      `SELECT DISTINCT ON (service) service, occurred_at AS "lastSeenAt" FROM ops.log_events ORDER BY service, occurred_at DESC`,
+      `SELECT DISTINCT ON (service) service, occurred_at AS "lastSeenAt" FROM ops.log_events WHERE service = ANY($1::text[]) AND occurred_at <= $2 ORDER BY service, occurred_at DESC`,
+      [monitoring.services, now],
     ),
   ]);
   const map = new Map<string, ServiceSignal>();
-  for (const service of LOG_EVENT_SERVICES)
+  for (const service of monitoring.services)
     map.set(service, {
       service,
       errorWindowHttpCount: 0,
@@ -125,38 +122,13 @@ export async function collectAlertConditions(
   now = new Date(),
 ): Promise<Array<{ rule: AlertRule; condition: AlertCondition }>> {
   const rules = await listAlertRules();
-  const [signals, metrics, observedPm2] = await Promise.all([
+  const [signals, metrics] = await Promise.all([
     getServiceSignals(rules, now),
     getLatestMetricSnapshot(),
-    getObservedPm2Names(),
   ]);
   const output: Array<{ rule: AlertRule; condition: AlertCondition }> = [];
-  const serviceKeys: AlertRuleKey[] = [
-    "http_5xx_rate",
-    "http_p95_latency",
-    "application_errors",
-    "service_silence",
-    "pm2_process_down",
-    "pm2_restart_loop",
-  ];
-  const restartBaselines = new Map<string, number | null>(
-    await Promise.all(
-      LOG_EVENT_SERVICES.map(async (service) => {
-        const windowSeconds =
-          effectiveRule(rules, "pm2_restart_loop", service)?.windowSeconds ??
-          300;
-        return [
-          service,
-          await getPm2RestartBaseline(
-            service,
-            new Date(now.getTime() - windowSeconds * 1_000),
-          ),
-        ] as const;
-      }),
-    ),
-  );
   for (const [service, signal] of signals) {
-    for (const key of serviceKeys) {
+    for (const key of SERVICE_RULE_KEYS) {
       const base = effectiveRule(rules, key, service);
       if (!base) continue;
       const rule = { ...base, target: service };
@@ -180,19 +152,6 @@ export async function collectAlertConditions(
           ? (now.getTime() - new Date(signal.lastSeenAt).getTime()) / 1000
           : null;
       }
-      if (key === "pm2_process_down") {
-        eligible = observedPm2.has(service);
-        const process = metrics?.pm2.find((item) => item.name === service);
-        value = !process || process.status !== "online" ? 1 : 0;
-      }
-      if (key === "pm2_restart_loop") {
-        const process = metrics?.pm2.find((item) => item.name === service);
-        value = restartIncrease(
-          process?.restartCount ?? null,
-          restartBaselines.get(service) ?? null,
-        );
-        eligible = observedPm2.has(service) && value !== null;
-      }
       output.push({
         rule,
         condition: buildAlertCondition(
@@ -202,6 +161,45 @@ export async function collectAlertConditions(
           `${ALERT_RULE_LABELS[key]} threshold exceeded for ${service}`,
         ),
       });
+    }
+  }
+  // An unavailable or stale PM2 sample is neither an outage nor a recovery
+  if (
+    metrics &&
+    metrics.pm2Available !== false &&
+    now.getTime() - new Date(metrics.measuredAt).getTime() <= 60_000
+  ) {
+    for (const { name, target, instances } of monitoring.processes.values()) {
+      const workers = metrics.pm2.filter((worker) => worker.name === name);
+      const { down, online } = summarizePm2(workers, instances);
+      for (const key of PM2_RULE_KEYS) {
+        const base = effectiveRule(rules, key, target);
+        if (!base) continue;
+        const rule = { ...base, target };
+        let value: number | null = down;
+        if (key === "pm2_restart_loop") {
+          const baseline =
+            workers.length && rule.enabled
+              ? await getPm2RestartBaseline(
+                  name,
+                  new Date(now.getTime() - rule.windowSeconds * 1_000),
+                  metrics.measuredAt,
+                )
+              : [];
+          value = maxWorkerRestarts(workers, baseline);
+        }
+        output.push({
+          rule,
+          condition: buildAlertCondition(
+            rule,
+            value,
+            value !== null,
+            key === "pm2_process_down"
+              ? `${name} has ${online} of ${instances} expected workers online`
+              : `One worker of ${name} restarted ${value} times`,
+          ),
+        });
+      }
     }
   }
   const hostValues: Record<string, number | null> = {
@@ -385,16 +383,49 @@ async function applyCondition(
   }
 }
 
-export async function evaluateAlerts(now = new Date()): Promise<void> {
-  const pool = getPostgresPool();
-  const lock = await pool.query<{ locked: boolean }>(
-    `SELECT pg_try_advisory_lock(67492031) AS locked`,
+// Preserve history when a target is retired, without sending a spurious recovery
+async function retireInactiveTargets(
+  client: import("pg").PoolClient,
+  now: Date,
+) {
+  await client.query(
+    `WITH retired AS (
+       UPDATE ops.alert_instances SET status='resolved', resolved_at=$1,
+         resolution_reason='monitoring disabled', updated_at=$1, last_evaluated_at=$1
+       WHERE status IN ('pending','firing') AND (
+         (rule_key = ANY($2::text[]) AND NOT (target = ANY($3::text[]))) OR
+         (rule_key = ANY($4::text[]) AND NOT (target = ANY($5::text[]))))
+       RETURNING id
+     ) INSERT INTO ops.alert_transitions (alert_id,transition,reason,occurred_at)
+       SELECT id,'resolved','monitoring disabled',$1 FROM retired`,
+    [
+      now,
+      SERVICE_RULE_KEYS,
+      monitoring.services,
+      PM2_RULE_KEYS,
+      monitoring.processTargets,
+    ],
   );
-  if (!lock.rows[0]?.locked) return;
+}
+
+export async function evaluateAlerts(now = new Date()): Promise<void> {
+  const client = await getPostgresPool().connect();
+  let locked = false;
   try {
+    const lock = await client.query<{ locked: boolean }>(
+      `SELECT pg_try_advisory_lock(67492031) AS locked`,
+    );
+    locked = lock.rows[0]?.locked;
+    if (!locked) return;
+    await retireInactiveTargets(client, now);
     for (const item of await collectAlertConditions(now))
       await applyCondition(item.rule, item.condition, now);
   } finally {
-    await pool.query(`SELECT pg_advisory_unlock(67492031)`);
+    try {
+      if (locked) await client.query(`SELECT pg_advisory_unlock(67492031)`);
+      locked = false;
+    } finally {
+      client.release(locked);
+    }
   }
 }

@@ -108,28 +108,16 @@ export async function getLatestMetricSnapshot(): Promise<MetricSnapshot | null> 
   );
 }
 
-export async function getObservedPm2Names(): Promise<Set<string>> {
-  const names = await (
-    await collection()
-  ).distinct("pm2.name", {
-    measuredAt: { $gte: new Date(Date.now() - 30 * 24 * 60 * 60 * 1_000) },
-  });
-  return new Set(
-    names.filter((name): name is string => typeof name === "string"),
-  );
-}
-
 export async function getPm2RestartBaseline(
   name: string,
   since: Date,
-): Promise<number | null> {
+  until: Date,
+) {
   const snapshot = await (
     await collection()
   ).findOne(
-    { measuredAt: { $gte: since }, "pm2.name": name },
+    { measuredAt: { $gte: since, $lt: until }, "pm2.name": name },
     { sort: { measuredAt: 1 }, projection: { _id: 0, pm2: 1 } },
   );
-  return (
-    snapshot?.pm2.find((process) => process.name === name)?.restartCount ?? null
-  );
+  return snapshot?.pm2.filter((worker) => worker.name === name) ?? [];
 }

@@ -38,11 +38,11 @@ export function OverviewView() {
     <main className={styles.page}>
       <div className={styles.headerRow}>
         <div>
-          <p className={styles.eyebrow}>Production observability</p>
+          <p className={styles.eyebrow}>Service observability</p>
           <h1 className={styles.heading}>Operations overview</h1>
           <p className={styles.subheading}>
-            Current view of registered services, host capacity, and production
-            event health.
+            Current view of monitored services, host capacity, and recent
+            events.
           </p>
         </div>
         <div className={styles.headerActions}>
@@ -93,7 +93,7 @@ export function OverviewView() {
 
         <article className={styles.panel}>
           <div className={styles.panelHeader}>
-            <h2>Registered services</h2>
+            <h2>Monitored services</h2>
             <span className={styles.muted}>
               {data?.services.length ?? 0} services
             </span>
@@ -117,7 +117,11 @@ export function OverviewView() {
                 </div>
               ))
             ) : (
-              <div className={styles.empty}>Waiting for service events…</div>
+              <div className={styles.empty}>
+                {loading
+                  ? "Loading services…"
+                  : "No services are configured for monitoring."}
+              </div>
             )}
           </div>
         </article>

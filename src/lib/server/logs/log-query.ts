@@ -66,8 +66,8 @@ export const logsQuerySchema = z
     }
     if (
       query.from &&
-      query.to &&
-      Date.parse(query.to) - Date.parse(query.from) > 30 * 24 * 60 * 60 * 1_000
+      (query.to ? Date.parse(query.to) : Date.now()) - Date.parse(query.from) >
+        30 * 24 * 60 * 60 * 1_000
     ) {
       context.addIssue({
         code: "custom",

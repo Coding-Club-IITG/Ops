@@ -72,12 +72,12 @@ let config: RuntimeConfig | undefined;
 export function getRuntimeConfig(): RuntimeConfig {
   if (!config) {
     const databaseUrl = process.env.DATABASE_URL ?? buildLegacyDatabaseUrl();
-    config = runtimeConfigSchema.parse({
+    const parsed = runtimeConfigSchema.parse({
       ...process.env,
       DATABASE_URL: databaseUrl,
     });
     const productionRuntime =
-      config.NODE_ENV === "production" &&
+      parsed.NODE_ENV === "production" &&
       process.env.NEXT_PHASE !== "phase-production-build";
     if (productionRuntime) {
       const missing = [
@@ -91,12 +91,15 @@ export function getRuntimeConfig(): RuntimeConfig {
         "AZURE_CLIENT_SECRET",
         "AZURE_TENANT_ID",
         "LOG_INGEST_SECRET",
+        "SECURITY_INGEST_SECRET",
+        "OPS_MONITORING",
       ].filter((key) => !process.env[key]);
       if (missing.length)
         throw new Error(
           `Missing required production configuration: ${missing.join(", ")}`,
         );
     }
+    config = parsed;
   }
   return config;
 }

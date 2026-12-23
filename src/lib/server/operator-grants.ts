@@ -38,7 +38,12 @@ async function getOperatorCollection() {
     { email: 1 },
     { unique: true, name: "operator_grants_email_unique" },
   );
-  await indexesReady;
+  try {
+    await indexesReady;
+  } catch (error) {
+    indexesReady = undefined;
+    throw error;
+  }
   return collection;
 }
 
